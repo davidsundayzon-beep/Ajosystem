@@ -1,0 +1,134 @@
+// Ajo Collector System — data model
+// Design notes:
+// - Role is on User so an ADMIN role can be added later (agent oversight) without a schema rewrite.
+// - Every Customer belongs to exactly one Agent (agentId). Admin queries just don't filter by agentId.
+// - Contribution = one expected payment for one cycle (e.g. "Week of Aug 10").
+// - PaymentSubmission = what the customer records when they pay (manual "I paid" or proof upload).
+//   Contribution stays PENDING until the Agent confirms — that confirmation is what flips the
+//   customer's dashboard balance. This is the "transparency" mechanism: nothing is final until
+//   both sides have acted, and every state change is logged.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  AGENT
+  CUSTOMER
+  ADMIN
+}
+
+enum ContributionFrequency {
+  DAILY
+  WEEKLY
+  MONTHLY
+}
+
+enum ContributionStatus {
+  PENDING       // due, not yet acted on
+  SUBMITTED     // customer says they've paid / uploaded proof, awaiting agent confirmation
+  CONFIRMED     // agent confirmed receipt — money counted, reflects on customer dashboard
+  MISSED        // due date passed with no action
+  DISPUTED      // customer or agent flagged a problem
+}
+
+enum ProofType {
+  NONE          // manual "I've paid" claim only
+  RECEIPT_IMAGE // uploaded screenshot/photo of transfer receipt
+}
+
+model User {
+  id           String   @id @default(cuid())
+  name         String
+  email        String   @unique
+  phone        String?
+  passwordHash String
+  role         Role
+  createdAt    DateTime @default(now())
+
+  // Agent side
+  customers        Customer[]      @relation("AgentCustomers")
+  bankName         String?
+  bankAccountName  String?
+  bankAccountNumber String?
+
+  // Customer side (a CUSTOMER user is always linked to exactly one Customer profile)
+  customerProfile  Customer?       @relation("UserCustomerProfile")
+
+  notifications    Notification[]
+}
+
+model Customer {
+  id              String   @id @default(cuid())
+  agent           User     @relation("AgentCustomers", fields: [agentId], references: [id])
+  agentId         String
+
+  // Full registration info, kept on the Customer record even before the customer has
+  // logged in themselves (agent can register someone who hasn't signed up yet).
+  fullName        String
+  phone           String
+  email           String?
+  address         String?
+  occupation      String?
+  nextOfKin       String?
+  nextOfKinPhone  String?
+  photoUrl        String?
+
+  // Link to their own login, once/if they activate an account
+  user            User?    @relation("UserCustomerProfile", fields: [userId], references: [id])
+  userId          String?  @unique
+
+  // Savings plan
+  contributionAmount Decimal @db.Decimal(12, 2)
+  frequency          ContributionFrequency @default(DAILY)
+  startDate           DateTime @default(now())
+  active              Boolean  @default(true)
+
+  contributions   Contribution[]
+  createdAt       DateTime @default(now())
+}
+
+model Contribution {
+  id            String              @id @default(cuid())
+  customer      Customer            @relation(fields: [customerId], references: [id])
+  customerId    String
+
+  cycleLabel    String              // e.g. "Day 14", "Week of Aug 10", "August 2026"
+  amountDue     Decimal             @db.Decimal(12, 2)
+  dueDate       DateTime
+  status        ContributionStatus  @default(PENDING)
+
+  submission    PaymentSubmission?
+  confirmedAt   DateTime?
+  confirmedBy   String?             // agent User id
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+model PaymentSubmission {
+  id              String        @id @default(cuid())
+  contribution    Contribution  @relation(fields: [contributionId], references: [id])
+  contributionId  String        @unique
+
+  proofType       ProofType     @default(NONE)
+  proofUrl        String?       // uploaded receipt image path
+  amountClaimed   Decimal       @db.Decimal(12, 2)
+  note            String?
+  submittedAt     DateTime      @default(now())
+}
+
+model Notification {
+  id          String   @id @default(cuid())
+  user        User     @relation(fields: [userId], references: [id])
+  userId      String
+  title       String
+  body        String
+  read        Boolean  @default(false)
+  createdAt   DateTime @default(now())
+}
